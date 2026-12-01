@@ -8,12 +8,15 @@ import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.annotation.Keep
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
+import com.facebook.react.uimanager.events.NativeGestureUtil
 import com.facebook.react.views.image.ReactImageView
 import com.github.iielse.imageviewer.ImageViewerActionViewModel
 import com.github.iielse.imageviewer.ImageViewerBuilder
@@ -49,6 +52,7 @@ class GaleriaView(context: Context) : ViewGroup(context) {
     lateinit var urls: Array<String>
     var mediaTypes: Array<String> = emptyArray()
     var autoPlayVideo = false
+    private var nativeGestureActive = false
 
     companion object {
         private val mountedViews: MutableSet<GaleriaView> =
@@ -63,6 +67,67 @@ class GaleriaView(context: Context) : ViewGroup(context) {
     override fun onDetachedFromWindow() {
         mountedViews.remove(this)
         super.onDetachedFromWindow()
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        // The public `style` prop can make this wrapper larger than its image trigger.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && touchTargetsImage(event)) {
+            NativeGestureUtil.notifyNativeGestureStarted(this, event)
+            nativeGestureActive = true
+        }
+        return super.onInterceptTouchEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        var handled = false
+
+        return try {
+            super.dispatchTouchEvent(event).also { handled = it }
+        } finally {
+            // Let the image receive its UP/CANCEL before reopening JS touch and pointer dispatch.
+            if (
+                (action == MotionEvent.ACTION_DOWN && !handled) ||
+                    action == MotionEvent.ACTION_UP ||
+                    action == MotionEvent.ACTION_CANCEL
+            ) {
+                endNativeGesture(event)
+            }
+        }
+    }
+
+    private fun touchTargetsImage(event: MotionEvent): Boolean {
+        val rootLocation = IntArray(2)
+        getRootView().getLocationOnScreen(rootLocation)
+        val touchX = event.rawX.toInt() - rootLocation[0]
+        val touchY = event.rawY.toInt() - rootLocation[1]
+
+        fun visit(view: View): Boolean {
+            if (view.visibility != View.VISIBLE) return false
+
+            if (view is ImageView) {
+                val visibleRect = Rect()
+                return view.hasOnClickListeners() &&
+                    view.getGlobalVisibleRect(visibleRect) &&
+                    visibleRect.contains(touchX, touchY)
+            }
+
+            if (view is ViewGroup) {
+                for (index in view.childCount - 1 downTo 0) {
+                    if (visit(view.getChildAt(index))) return true
+                }
+            }
+
+            return false
+        }
+
+        return visit(this)
+    }
+
+    private fun endNativeGesture(event: MotionEvent) {
+        if (!nativeGestureActive) return
+        nativeGestureActive = false
+        NativeGestureUtil.notifyNativeGestureEnded(this, event)
     }
 
     private fun childImage(view: ViewGroup): ImageView? {
